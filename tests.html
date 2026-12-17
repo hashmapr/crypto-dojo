@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crypto Dojo · tests</title>
+<style>
+  body { margin: 0; padding: 20px; background: #0b0c10; color: #e9e3d8;
+         font: 13px/1.55 ui-monospace, Menlo, Consolas, monospace; }
+  pre { white-space: pre-wrap; word-break: break-word; margin: 0; }
+</style>
+</head>
+<body>
+<pre id="out">running…</pre>
+<script src="js/ciphers.js"></script>
+<script src="js/challenges.js"></script>
+<script>
+(function () {
+  'use strict';
+  var C = window.Ciphers, Ch = window.Challenges;
+  var lines = [], pass = 0, fail = 0;
+  function ok(name, cond, extra) {
+    if (cond) { pass++; lines.push('PASS  ' + name); }
+    else { fail++; lines.push('FAIL  ' + name + (extra ? '  -> ' + extra : '')); }
+  }
+  function eq(name, a, b) {
+    ok(name, a === b, 'got ' + JSON.stringify(a) + ', want ' + JSON.stringify(b));
+  }
+
+  // ---- ciphers ----
+  eq('caesar encrypt', C.caesarEncrypt('abc', 1), 'bcd');
+  eq('caesar decrypt', C.caesarDecrypt('bcd', 1), 'abc');
+  eq('caesar wraparound', C.caesarEncrypt('xyz', 5), 'cde');
+  eq('caesar preserves symbols/digits/case', C.caesarEncrypt('Flag{a_b_12}', 1), 'Gmbh{b_c_12}');
+  eq('atbash', C.atbash('Abc xyz'), 'Zyx cba');
+  eq('atbash is an involution', C.atbash(C.atbash('flag{koi}')), 'flag{koi}');
+  eq('vigenere known vector', C.vigenereEncrypt('attackatdawn', 'LEMON'), 'lxfopvefrnhr');
+  eq('vigenere decrypt vector', C.vigenereDecrypt('lxfopvefrnhr', 'LEMON'), 'attackatdawn');
+  eq('vigenere skips non-letters', C.vigenereDecrypt(C.vigenereEncrypt('flag{a_b_12}', 'KATANA'), 'KATANA'), 'flag{a_b_12}');
+  eq('hex roundtrip', C.fromHex(C.toHex('flag{kernel_lotus_42}')), 'flag{kernel_lotus_42}');
+  eq('hex without spaces', C.fromHex('666c6167'), 'flag');
+  eq('hex odd length throws', (function () { try { C.fromHex('abc'); return false; } catch (e) { return true; } })(), true);
+  eq('base64 encode', C.toBase64('flag'), 'ZmxhZw==');
+  eq('base64 roundtrip', C.fromBase64(C.toBase64('flag{yuzu_koi_12}')), 'flag{yuzu_koi_12}');
+  eq('base64 tolerates missing padding', C.fromBase64('ZmxhZw'), 'flag');
+  eq('base64 rejects garbage', (function () { try { C.fromBase64('!!!!'); return false; } catch (e) { return true; } })(), true);
+  eq('morse encode', C.toMorse('FLAG'), '..-. .-.. .- --.');
+  eq('morse roundtrip', C.fromMorse(C.toMorse('FLAG KOI 42')).toLowerCase(), 'flag koi 42');
+  eq('morse wide-gap words', C.fromMorse('..-. .-.. .- --.   -.- --- ..').toLowerCase(), 'flag koi');
+
+  // ---- challenge generators: structural sweep ----
+  var reFlag = /^flag\{[a-z]+_[a-z]+_[0-9]{2}\}$/;
+  var bad = [];
+  var count = 0;
+  for (var ti = 0; ti < Ch.TRACK_ORDER.length; ti++) {
+    var t = Ch.TRACK_ORDER[ti];
+    for (var l = 1; l <= 3; l++) {
+      for (var s = 1; s <= 40; s++) {
+        var seed = (s * 2654435761) >>> 0;
+        var c = Ch.getChallenge(t, l, seed);
+        count++;
+        if (!c || typeof c.ciphertext !== 'string' || !c.ciphertext.length) bad.push(t + '/' + l + '/' + s + ' ciphertext');
+        if (!reFlag.test(c.flag)) bad.push(t + '/' + l + '/' + s + ' flag=' + c.flag);
+        if (!c.hint || !c.explain || !c.brief) bad.push(t + '/' + l + '/' + s + ' missing copy');
+        if (c.points !== ({ 1: 10, 2: 20, 3: 30 })[l]) bad.push(t + '/' + l + '/' + s + ' points=' + c.points);
+      }
+    }
+  }
+  ok('generators: 7 tracks x 3 ranks x 40 seeds = ' + count + ' challenges valid', bad.length === 0, bad.slice(0, 5).join('; '));
+  eq('7 tracks defined', Ch.TRACK_ORDER.length, 7);
+  eq('determinism: same seed, same challenge', JSON.stringify(Ch.getChallenge('layers', 3, 12345)), JSON.stringify(Ch.getChallenge('layers', 3, 12345)));
+
+  // ---- solvability spot-checks ----
+  eq('base64 R1 solvable', C.fromBase64(Ch.getChallenge('base64', 1, 12345).ciphertext), Ch.getChallenge('base64', 1, 12345).flag);
+  eq('base64 R2 solvable (double)', C.fromBase64(C.fromBase64(Ch.getChallenge('base64', 2, 321).ciphertext)), Ch.getChallenge('base64', 2, 321).flag);
+  eq('base64 R3 solvable (decode+reverse)', C.fromBase64(Ch.getChallenge('base64', 3, 999).ciphertext).split('').reverse().join(''), Ch.getChallenge('base64', 3, 999).flag);
+  eq('hex R1 solvable', C.fromHex(Ch.getChallenge('hex', 1, 777).ciphertext), Ch.getChallenge('hex', 1, 777).flag);
+  eq('hex R2 solvable (no spaces, upper)', C.fromHex(Ch.getChallenge('hex', 2, 778).ciphertext), Ch.getChallenge('hex', 2, 778).flag);
+
+  (function () {
+    var c = Ch.getChallenge('caesar', 1, 4242);
+    var m = c.brief.match(/shift is (\d+)/);
+    ok('caesar R1 brief states the shift', !!m);
+    if (m) eq('caesar R1 solvable', C.caesarDecrypt(c.ciphertext, +m[1]), c.flag);
+    // R2: exactly one of the 25 shifts should yield a flag-format string
+    var c2 = Ch.getChallenge('caesar', 2, 4243);
+    var hits = [];
+    for (var k = 1; k <= 25; k++) if (reFlag.test(C.caesarDecrypt(c2.ciphertext, k))) hits.push(k);
+    eq('caesar R2 brute force has exactly one solution', hits.length, 1);
+    if (hits.length === 1) eq('caesar R2 solvable', C.caesarDecrypt(c2.ciphertext, hits[0]), c2.flag);
+    // R3: reverse then brute force
+    var c3 = Ch.getChallenge('caesar', 3, 4244);
+    var hits3 = [];
+    for (var k3 = 1; k3 <= 25; k3++) {
+      var dec = C.caesarDecrypt(c3.ciphertext, k3);
+      if (reFlag.test(dec.split('').reverse().join(''))) hits3.push(k3);
+    }
+    eq('caesar R3 brute+reverse has exactly one solution', hits3.length, 1);
+    if (hits3.length === 1) eq('caesar R3 solvable', C.caesarDecrypt(c3.ciphertext, hits3[0]).split('').reverse().join(''), c3.flag);
+  })();
+
+  eq('atbash R1 solvable', C.atbash(Ch.getChallenge('atbash', 1, 31).ciphertext), Ch.getChallenge('atbash', 1, 31).flag);
+  eq('atbash R3 solvable (atbash+reverse)', C.atbash(Ch.getChallenge('atbash', 3, 33).ciphertext).split('').reverse().join(''), Ch.getChallenge('atbash', 3, 33).flag);
+
+  (function () {
+    // atbash R2: atbash first, then caesar brute force
+    var c = Ch.getChallenge('atbash', 2, 555);
+    var hits = [];
+    for (var k = 1; k <= 25; k++) if (reFlag.test(C.caesarDecrypt(C.atbash(c.ciphertext), k))) hits.push(k);
+    eq('atbash R2 atbash-then-brute has exactly one solution', hits.length, 1);
+    if (hits.length === 1) eq('atbash R2 solvable', C.caesarDecrypt(C.atbash(c.ciphertext), hits[0]), c.flag);
+  })();
+
+  (function () {
+    function fromMorseFlag(dec) {
+      var p = dec.toLowerCase().split(' ');
+      if (p[0] !== 'flag' || p.length !== 4) return null;
+      return 'flag{' + p[1] + '_' + p[2] + '_' + p[3] + '}';
+    }
+    var c1 = Ch.getChallenge('morse', 1, 5);
+    eq('morse R1 solvable', fromMorseFlag(C.fromMorse(c1.ciphertext)), c1.flag);
+    var c2 = Ch.getChallenge('morse', 2, 6);
+    eq('morse R2 solvable (wide gaps)', fromMorseFlag(C.fromMorse(c2.ciphertext)), c2.flag);
+    var c3 = Ch.getChallenge('morse', 3, 7);
+    var swapped = c3.ciphertext.replace(/[.-]/g, function (ch) { return ch === '.' ? '-' : '.'; });
+    eq('morse R3 solvable (swap dots/dashes)', fromMorseFlag(C.fromMorse(swapped)), c3.flag);
+  })();
+
+  (function () {
+    var c = Ch.getChallenge('vigenere', 1, 88);
+    var m = c.brief.match(/Key: ([A-Z]+)/);
+    ok('vigenere R1 brief states the key', !!m);
+    if (m) eq('vigenere R1 solvable', C.vigenereDecrypt(c.ciphertext, m[1]), c.flag);
+    var c2 = Ch.getChallenge('vigenere', 2, 89);
+    var m2 = c2.brief.match(/one of: ([A-Z, ]+)\./);
+    ok('vigenere R2 lists candidates', !!m2);
+    if (m2) {
+      var cands = m2[1].split(',').map(function (x) { return x.trim(); });
+      eq('vigenere R2 has 4 candidates', cands.length, 4);
+      var hits = cands.filter(function (k) { return C.vigenereDecrypt(c2.ciphertext, k) === c2.flag; });
+      eq('vigenere R2 exactly one candidate works', hits.length, 1);
+    }
+    var c3 = Ch.getChallenge('vigenere', 3, 90);
+    var m3 = c3.brief.match(/one of: ([A-Z, ]+)\)/);
+    ok('vigenere R3 lists candidates', !!m3);
+    if (m3) {
+      var cands3 = m3[1].split(',').map(function (x) { return x.trim(); });
+      eq('vigenere R3 has 5 candidates', cands3.length, 5);
+      var hits3 = cands3.filter(function (k) { return C.vigenereDecrypt(c3.ciphertext, k).split('').reverse().join('') === c3.flag; });
+      eq('vigenere R3 exactly one candidate works (after reverse)', hits3.length, 1);
+    }
+  })();
+
+  eq('layers R1 solvable (b64 -> hex)', C.fromHex(C.fromBase64(Ch.getChallenge('layers', 1, 13).ciphertext)), Ch.getChallenge('layers', 1, 13).flag);
+
+  (function () {
+    var c2 = Ch.getChallenge('layers', 2, 14);
+    var hexed = C.fromHex(c2.ciphertext);
+    var hits = [];
+    for (var k = 1; k <= 25; k++) if (C.caesarDecrypt(hexed, k) === c2.flag) hits.push(k);
+    eq('layers R2 solvable (hex -> caesar brute)', hits.length, 1);
+
+    var c3 = Ch.getChallenge('layers', 3, 15);
+    var mid = C.atbash(C.fromBase64(c3.ciphertext));
+    var hits3 = [];
+    for (var j = 1; j <= 25; j++) if (C.caesarDecrypt(mid, j) === c3.flag) hits3.push(j);
+    eq('layers R3 solvable (b64 -> atbash -> caesar brute)', hits3.length, 1);
+  })();
+
+  var out = document.getElementById('out');
+  out.textContent = lines.join('\n') + '\n\n' + pass + ' passed, ' + fail + ' failed';
+  document.title = (fail === 0 ? 'PASS ' : 'FAIL ') + pass + '/' + (pass + fail);
+  window.__test = { pass: pass, fail: fail };
+})();
+</script>
+</body>
+</html>
